@@ -70,4 +70,7 @@ find "$BACKUP_DIR" -maxdepth 1 -name "$db-*.sql.gz" -mtime +"$KEEP_DAYS" -delete
 if [ -n "$BACKUP_REMOTE" ]; then
   rclone copy "$file" "$BACKUP_REMOTE"
   echo "$(date '+%F %T') Copied to $BACKUP_REMOTE"
+  # Same retention on the remote copy, only after the new dump has uploaded.
+  rclone delete "$BACKUP_REMOTE" --min-age "${KEEP_DAYS}d" --include "$db-*.sql.gz"
+  echo "$(date '+%F %T') Removed dumps older than $KEEP_DAYS days from $BACKUP_REMOTE"
 fi
