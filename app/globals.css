@@ -665,9 +665,11 @@ a:focus-visible, button:focus-visible, [role="button"]:focus-visible, summary:fo
   transition: background .15s, border-color .15s, transform .12s, color .15s, opacity .15s, box-shadow .2s, filter .15s;
 }
 .btn-sm { border-radius: 8px; }
-.btn-primary { background: var(--grad-brand); box-shadow: var(--glow-brand); }
-.btn-primary:not(:disabled):hover { box-shadow: var(--glow-brand-hi); transform: translateY(-1px); }
-.btn-primary:not(:disabled):active { transform: translateY(1px); box-shadow: var(--glow-brand); }
+/* Flat solid: one brand red, no gradient / glow / shine. Hover colour comes
+   from the base .btn-primary:hover rule (brand-600, white text). */
+.btn-primary { background: var(--color-brand); box-shadow: none; }
+.btn-primary:not(:disabled):hover { box-shadow: none; transform: none; }
+.btn-primary:not(:disabled):active { transform: translateY(1px); box-shadow: none; }
 .btn-ghost:not(:disabled):hover { border-color: var(--hover-ring); }
 .btn-danger:not(:disabled):hover { border-color: rgba(239, 68, 68, .7); }
 
