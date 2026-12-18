@@ -1,6 +1,7 @@
 import { requireModule } from '@/lib/auth';
 import { normalizeRole } from '@/lib/session';
 import { prisma } from '@/lib/db';
+import { isPasswordUnset } from '@/lib/password';
 import UsersView from '@/components/UsersView';
 
 export const dynamic = 'force-dynamic';
@@ -21,6 +22,8 @@ export default async function UsersPage() {
     modules: u.modules,
     branchId: u.branchId,
     branchName: u.branch?.name ?? null,
+    // Added by the owner but hasn't opened the invite and chosen a password yet.
+    invitePending: isPasswordUnset(u.passwordHash),
   }));
 
   return (

@@ -4,10 +4,12 @@
 // Run: pnpm exec tsx scripts/verify-password.ts
 import net from 'node:net';
 import { prisma } from '../lib/db';
-import { hashPassword, verifyPassword } from '../lib/password';
+import { hashPassword, verifyPassword, unsetPasswordHash, isPasswordUnset } from '../lib/password';
 import {
   requestPasswordReset,
   sendResetLinkToUser,
+  createInviteLink,
+  INVITE_TTL_MS,
   checkResetToken,
   completePasswordReset,
   sha256,
@@ -67,6 +69,7 @@ const qpDecode = (s: string) =>
   s.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
 
 const tokenFrom = (m: Mail) => /reset-password\?token=([A-Za-z0-9_-]+)/.exec(qpDecode(m.data))?.[1] ?? null;
+const extractToken = (m: Mail) => tokenFrom(m) ?? '';
 
 async function waitFor(cond: () => boolean, ms = 6000) {
   const end = Date.now() + ms;
@@ -193,6 +196,43 @@ async function main() {
     const live = await prisma.passwordResetToken.count({ where: { userId: user.id, usedAt: null, expiresAt: { gt: new Date() } } });
     assert(live === 1, `the undeliverable link was retired — only the one real link is live (${live})`);
     setMail(sink.port);
+
+    // ------------------------------------------- invite a brand-new person
+    console.log('\n▶ Invite for a new person (the owner never sets their password)');
+    const invitee = await prisma.user.create({
+      data: { email: `verify-invite-${Date.now()}@test.local`, name: 'Invitee', role: 'STAFF', modules: 'pos', passwordHash: unsetPasswordHash() },
+    });
+    try {
+      assert(isPasswordUnset(invitee.passwordHash) && !verifyPassword('anything', invitee.passwordHash),
+        'a new account has no usable password — nothing can sign in to it');
+
+      const mailsBefore = sink.mails.length;
+      const inv = await sendResetLinkToUser(invitee.id, 'Owner Test');
+      assert(inv.ok, 'the invite is sent');
+      assert(await waitFor(() => sink.mails.length === mailsBefore + 1), 'one email arrives');
+      assert(/added to/i.test(qpDecode(sink.mails[sink.mails.length - 1].data)), 'it is worded as an invite, not a reset');
+      const invRow = await prisma.passwordResetToken.findFirstOrThrow({ where: { userId: invitee.id, usedAt: null } });
+      const invLife = invRow.expiresAt.getTime() - invRow.createdAt.getTime();
+      assert(Math.abs(invLife - INVITE_TTL_MS) < 5000, 'the invite lives 3 days');
+
+      const byHand = await createInviteLink(invitee.id, 'Owner Test');
+      assert(byHand.ok && byHand.link.startsWith('https://pos.example.test/reset-password?token='),
+        'a link to hand over can be made (built from APP_URL) when email is not an option');
+      const handToken = byHand.ok ? new URL(byHand.link).searchParams.get('token') : null;
+      assert(!!handToken && (await checkResetToken(handToken)).ok, 'and it works');
+      assert(!(await checkResetToken(extractToken(sink.mails[sink.mails.length - 1]))).ok, 'while the emailed one is retired');
+
+      const accepted = await completePasswordReset(handToken!, 'ChosenPassw0rd!');
+      assert(accepted.ok, 'the person chooses their own password through the link');
+      const now = await prisma.user.findUniqueOrThrow({ where: { id: invitee.id } });
+      assert(!isPasswordUnset(now.passwordHash) && verifyPassword('ChosenPassw0rd!', now.passwordHash), 'and it works for sign-in');
+
+      const refused = await createInviteLink(invitee.id, 'Owner Test');
+      assert(!refused.ok, 'an invite link cannot be made for someone who already has a password');
+    } finally {
+      await prisma.auditLog.deleteMany({ where: { entity: 'USER', entityId: invitee.id } });
+      await prisma.user.delete({ where: { id: invitee.id } });
+    }
 
     // --------------------------------------------------- throttling
     console.log('\n▶ Throttling');

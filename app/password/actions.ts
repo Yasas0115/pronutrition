@@ -5,6 +5,7 @@ import { requireSession, requireModule } from '@/lib/auth';
 import {
   requestPasswordReset,
   sendResetLinkToUser,
+  createInviteLink,
   completePasswordReset,
   MIN_NEW_PASSWORD,
 } from '@/lib/password-reset';
@@ -72,8 +73,20 @@ export async function requestOwnPasswordChange(): Promise<SendState> {
   return sendResetLinkToUser(session.userId, session.name);
 }
 
-// ---------- staff page: "Send password reset email" ----------
+// ---------- staff page: "Send password reset email" / "Resend invite" ----------
+// For someone who hasn't chosen a password yet this sends the invite instead.
 export async function sendUserResetEmail(userId: string): Promise<SendState> {
   const session = await requireModule('users');
   return sendResetLinkToUser(userId, session.name);
+}
+
+// ---------- staff page: invite link to hand over when email isn't working ----------
+export type InviteLinkState = { ok: true; link: string } | { ok: false; error: string };
+export async function getInviteLink(userId: string): Promise<InviteLinkState> {
+  const session = await requireModule('users');
+  if (!allow(`invitelink:${session.userId}`, 10, 60 * 60_000)) {
+    return { ok: false, error: 'Too many links requested. Try again later.' };
+  }
+  const res = await createInviteLink(userId, session.name);
+  return res.ok ? { ok: true, link: res.link } : res;
 }

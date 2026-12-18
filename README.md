@@ -58,6 +58,13 @@ MariaDB** — ready to host on a VPS.
   password?* on the sign-in page, *Change password* in the account menu and
   *Send password reset email* on the Staff page all send a one-time link
   (30 minutes, single use). Changing a password signs out every older session.
+- **New staff get an invite, not a password** — *Add user* asks only for name,
+  email, role and access. The account starts with no usable password and the
+  person gets an emailed link (3 days, single use) to choose their own, so the
+  owner never sets or sees it. The Staff page marks them *Invite pending* and
+  offers *Resend invite email*; if email is down it can show a one-time link to
+  hand over by hand (logged in the activity log, and only for someone who has
+  no password yet).
   See **Email setup** below.
 - **Settings** (owner) — store name, logo upload, currency, tax %, phone/address,
   receipt footer note.

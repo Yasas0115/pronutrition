@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from './toast';
 import Modal from './Modal';
 import { saveUser, deleteUser } from '@/app/(app)/users/actions';
-import { sendUserResetEmail } from '@/app/password/actions';
+import { sendUserResetEmail, getInviteLink } from '@/app/password/actions';
 import { STAFF_MODULES, MODULE_GROUPS, ROLE_PRESETS, parseUserModules, type ModuleKey } from '@/lib/modules';
 import { useT } from '@/components/I18nProvider';
 
@@ -19,6 +19,7 @@ type User = {
   modules: string; // comma-separated module keys
   branchId: string | null;
   branchName: string | null;
+  invitePending: boolean; // invited, hasn't chosen a password yet
 };
 type BranchOpt = { id: string; name: string };
 
@@ -70,6 +71,11 @@ export default function UsersView({
                       <button className="text-left" onClick={() => setEditing(u)}>
                         <div className="text-strong font-semibold">{u.name || u.email}</div>
                         <div className="text-[12px]" style={{ color: 'var(--color-muted)' }}>{u.email}</div>
+                        {u.invitePending && (
+                          <span className="badge mt-1" style={{ color: 'var(--color-brand)', background: 'var(--color-ink-1)' }}>
+                            {t("Invite pending")}
+                          </span>
+                        )}
                       </button>
                     </td>
                     <td>
@@ -145,21 +151,25 @@ function UserModal({
   );
   // '' = all branches; otherwise a concrete branch id.
   const [branchId, setBranchId] = useState<string>(user?.branchId ?? '');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false); // eye toggle, shared by both fields
   const [saving, setSaving] = useState(false);
   const [sending, setSending] = useState(false);
+  // Set when the invite email could not be delivered (after create, or on resend),
+  // so the owner can hand the link over another way.
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  // Set once a new account exists but its invite email failed.
+  const [created, setCreated] = useState<{ id: string } | null>(null);
   const [confirmDel, setConfirmDel] = useState(false);
 
-  // Existing people never get a password typed in here — a one-time link goes to
-  // the email address on file instead.
+  // Nobody's password is ever typed in here — a one-time link goes to the email
+  // address on file, and the person picks their own.
   async function sendReset() {
     if (!user) return;
     setSending(true);
+    setInviteError(null);
     const res = await sendUserResetEmail(user.id);
     setSending(false);
-    if (res.ok) toast(t("Reset link sent to {0}", [res.email]));
+    if (res.ok) toast(user.invitePending ? t("Invite sent to {0}", [res.email]) : t("Reset link sent to {0}", [res.email]));
+    else if (user.invitePending) setInviteError(res.error);
     else toast(res.error, true);
   }
 
@@ -190,7 +200,6 @@ function UserModal({
   async function save() {
     if (!email.trim()) { toast(t("Enter an email."), true); return; }
     if (role === 'STAFF' && modules.size === 0) { toast(t("Tick at least one module for this staff member."), true); return; }
-    if (!editing && password !== confirmPassword) { toast(t("The two passwords do not match."), true); return; }
     setSaving(true);
     const res = await saveUser({
       id: user?.id,
@@ -200,12 +209,14 @@ function UserModal({
       title: role === 'STAFF' ? title : undefined,
       modules: role === 'STAFF' ? Array.from(modules) : undefined,
       branchId: role === 'STAFF' ? branchId || null : null,
-      // Only a brand-new account gets a typed first password.
-      password: editing ? undefined : password || undefined,
     });
     setSaving(false);
-    if (res.ok) { toast(editing ? t("User updated") : t("User added")); onSaved(); }
-    else toast(res.error, true);
+    if (!res.ok) { toast(res.error, true); return; }
+    if (editing) { toast(t("User updated")); onSaved(); return; }
+    if (res.invite?.sent) { toast(t("User added — invite sent to {0}", [res.invite.email])); onSaved(); return; }
+    // The account exists, but the email didn't go out: stay open and say so.
+    setInviteError(res.invite && !res.invite.sent ? res.invite.error : t("The invite email could not be sent."));
+    setCreated({ id: res.id });
   }
 
   async function remove() {
@@ -214,6 +225,22 @@ function UserModal({
     setSaving(false);
     if (res.ok) { toast(t("User removed")); onSaved(); }
     else toast(res.error, true);
+  }
+
+  if (created) {
+    return (
+      <Modal
+        title={t("User added")}
+        onClose={onSaved}
+        maxWidth={520}
+        footer={<button className="btn btn-primary" onClick={onSaved}>{t("Done")}</button>}
+      >
+        <p className="text-[13px] mb-3" style={{ color: 'var(--color-ash)' }}>
+          {t("{0} was added, but nobody has a password yet. You can resend the invite from their row once email works.", [name || email])}
+        </p>
+        <InviteFallback userId={created.id} error={inviteError} />
+      </Modal>
+    );
   }
 
   return (
@@ -367,7 +394,18 @@ function UserModal({
           </>
         )}
 
-        {editing ? (
+        {editing && user!.invitePending ? (
+          <div className="rounded-lg px-3 py-3" style={{ background: 'var(--color-ink-1)', border: '1px solid var(--color-line-2)' }}>
+            <div className="text-[13px] text-strong font-semibold">{t("Invite pending")}</div>
+            <p className="text-[12px] mt-0.5 mb-2" style={{ color: 'var(--color-muted)' }}>
+              {t("This person hasn't chosen a password yet. The invite link goes to")}{' '}<b>{user!.email}</b>{t(". It works once and expires in 3 days.")}
+            </p>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={sendReset} disabled={sending || saving}>
+              {sending ? t("Sending…") : t("Resend invite email")}
+            </button>
+            {inviteError && <div className="mt-3"><InviteFallback userId={user!.id} error={inviteError} /></div>}
+          </div>
+        ) : editing ? (
           <div className="rounded-lg px-3 py-3" style={{ background: 'var(--color-ink-1)', border: '1px solid var(--color-line-2)' }}>
             <div className="text-[13px] text-strong font-semibold">{t("Password")}</div>
             <p className="text-[12px] mt-0.5 mb-2" style={{ color: 'var(--color-muted)' }}>
@@ -378,31 +416,9 @@ function UserModal({
             </button>
           </div>
         ) : (
-          <div className="flex flex-col gap-3">
-            <div>
-              <label className="field-label">{t("First password")}</label>
-              <PasswordInput
-                value={password}
-                onChange={setPassword}
-                shown={showPassword}
-                onToggle={() => setShowPassword((s) => !s)}
-              />
-              <p className="text-[12px] mt-1" style={{ color: 'var(--color-muted)' }}>
-                {t("At least 6 characters. After this, the password can only be changed through a link sent to their email.")}
-              </p>
-            </div>
-            <div>
-              <label className="field-label">{t("Confirm password")}</label>
-              <PasswordInput
-                value={confirmPassword}
-                onChange={setConfirmPassword}
-                shown={showPassword}
-                onToggle={() => setShowPassword((s) => !s)}
-              />
-              {confirmPassword && confirmPassword !== password && (
-                <p className="text-[12px] mt-1" style={{ color: 'var(--color-brand)' }}>{t("Passwords do not match.")}</p>
-              )}
-            </div>
+          <div className="rounded-lg px-3 py-3 text-[12px]" style={{ background: 'var(--color-ink-1)', border: '1px solid var(--color-line-2)', color: 'var(--color-muted)' }}>
+            <div className="text-[13px] text-strong font-semibold mb-0.5">{t("Password")}</div>
+            {t("No password to set. We'll email an invite link so this person chooses their own — you won't see it. The link works once and expires in 3 days.")}
           </div>
         )}
       </div>
@@ -410,52 +426,50 @@ function UserModal({
   );
 }
 
-// Password box with an eye button that shows / hides what was typed.
-function PasswordInput({
-  value,
-  onChange,
-  shown,
-  onToggle,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  shown: boolean;
-  onToggle: () => void;
-}) {
+// Shown when the invite email could not be delivered. The owner can get the
+// one-time link and hand it over another way (e.g. WhatsApp). It is only ever
+// made for someone who has no password yet, and the activity log records it.
+function InviteFallback({ userId, error }: { userId: string; error: string | null }) {
   const t = useT();
+  const [link, setLink] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function make() {
+    setBusy(true);
+    const res = await getInviteLink(userId);
+    setBusy(false);
+    if (res.ok) setLink(res.link);
+    else toast(res.error, true);
+  }
+
+  async function copy() {
+    if (!link) return;
+    try { await navigator.clipboard.writeText(link); toast(t("Link copied")); }
+    catch { toast(t("Could not copy — select the link and copy it by hand."), true); }
+  }
+
   return (
-    <div className="relative">
-      <input
-        className="input"
-        style={{ paddingRight: '2.75rem' }}
-        type={shown ? 'text' : 'password'}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder="••••••••"
-        autoComplete="new-password"
-      />
-      <button
-        type="button"
-        className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md"
-        style={{ color: 'var(--color-muted)' }}
-        onClick={onToggle}
-        aria-label={shown ? t("Hide password") : t("Show password")}
-        aria-pressed={shown}
-      >
-        <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-          {shown ? (
-            <>
-              <path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-7 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-              <line x1="1" y1="1" x2="23" y2="23" />
-            </>
-          ) : (
-            <>
-              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
-              <circle cx="12" cy="12" r="3" />
-            </>
-          )}
-        </svg>
-      </button>
+    <div className="flex flex-col gap-2">
+      {error && (
+        <div className="text-[12px] rounded-lg px-3 py-2" style={{ color: 'var(--color-brand)', background: 'rgba(239, 68, 68, .1)', border: '1px solid rgba(239, 68, 68, .3)' }}>
+          {error}
+        </div>
+      )}
+      {link ? (
+        <>
+          <div className="flex gap-2">
+            <input className="input" readOnly value={link} onFocus={(e) => e.currentTarget.select()} />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={copy}>{t("Copy")}</button>
+          </div>
+          <p className="text-[12px]" style={{ color: 'var(--color-muted)' }}>
+            {t("Send this to the person yourself. It works once, expires in 3 days, and is shown only now.")}
+          </p>
+        </>
+      ) : (
+        <button type="button" className="btn btn-ghost btn-sm self-start" onClick={make} disabled={busy}>
+          {busy ? t("Making link…") : t("Get invite link to share by hand")}
+        </button>
+      )}
     </div>
   );
 }

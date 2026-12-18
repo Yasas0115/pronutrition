@@ -51,7 +51,14 @@ export function mailConfig(): MailConfig | null {
   };
 }
 
-export const mailConfigured = () => mailConfig() !== null;
+// The public address of the app, for links that are handed over by hand when
+// email can't be used. Needs only APP_URL, not the SMTP settings.
+export function appBaseUrl(): string | null {
+  const url = process.env.APP_URL?.trim().replace(/\/+$/, '');
+  return url && /^https?:\/\//i.test(url) ? url : null;
+}
+
+export const mailConfigured =() => mailConfig() !== null;
 
 export async function sendMail(msg: { to: string; subject: string; text: string; html: string }): Promise<void> {
   const cfg = mailConfig();

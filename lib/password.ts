@@ -8,6 +8,19 @@ export function hashPassword(plain: string): string {
   return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
 }
 
+// A person the owner has just added has no password yet — they choose it
+// through an emailed invite link. Until then their stored hash is this marker,
+// which is not in the scrypt format, so verifyPassword() can never match it.
+const UNSET_PREFIX = 'unset$';
+
+export function unsetPasswordHash(): string {
+  return `${UNSET_PREFIX}${randomBytes(32).toString('hex')}`;
+}
+
+export function isPasswordUnset(stored: string): boolean {
+  return stored.startsWith(UNSET_PREFIX);
+}
+
 export function verifyPassword(plain: string, stored: string): boolean {
   const parts = stored.split('$');
   if (parts.length !== 3 || parts[0] !== 'scrypt') return false;

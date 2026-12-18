@@ -3,7 +3,8 @@
 import { revalidatePath } from 'next/cache';
 import { prisma } from '@/lib/db';
 import { requireModule } from '@/lib/auth';
-import { hashPassword } from '@/lib/password';
+import { unsetPasswordHash } from '@/lib/password';
+import { sendResetLinkToUser } from '@/lib/password-reset';
 import { STAFF_MODULES, type ModuleKey } from '@/lib/modules';
 import { logAudit, diffFields } from '@/lib/audit';
 
@@ -15,7 +16,8 @@ export type UserInput = {
   title?: string; // free display label, e.g. "Accountant"
   modules?: ModuleKey[]; // granted modules (STAFF only)
   branchId?: string | null;
-  password?: string; // required on create; optional reset on edit
+  // No password here, ever: a new person gets an emailed invite link and picks
+  // their own, so the owner never knows (or chooses) anyone's password.
 };
 
 const STAFF_MODULE_KEYS = new Set<ModuleKey>(STAFF_MODULES.map((m) => m.key));
@@ -25,7 +27,10 @@ function cleanModules(mods: ModuleKey[] | undefined): ModuleKey[] {
   return Array.from(new Set((mods ?? []).filter((m) => STAFF_MODULE_KEYS.has(m))));
 }
 
-export type UserResult = { ok: true; id: string } | { ok: false; error: string };
+// On create, `invite` says whether the invite email went out. If it didn't, the
+// account still exists (as "invite pending") and the owner can resend it.
+export type InviteOutcome = { sent: true; email: string } | { sent: false; error: string };
+export type UserResult = { ok: true; id: string; invite?: InviteOutcome } | { ok: false; error: string };
 export type SimpleResult = { ok: true } | { ok: false; error: string };
 
 function revalidateUsers() {
@@ -50,14 +55,6 @@ export async function saveUser(input: UserInput): Promise<UserResult> {
 
   try {
     if (input.id) {
-      // An existing person's password is never typed in here — it changes only
-      // through the emailed link ("Send password reset email" on this page).
-      if (input.password && input.password.length > 0) {
-        return {
-          ok: false,
-          error: 'Passwords are changed through an email link now. Use “Send password reset email”.',
-        };
-      }
       const data: Record<string, unknown> = {
         name: name || null,
         email,
@@ -99,9 +96,8 @@ export async function saveUser(input: UserInput): Promise<UserResult> {
       return { ok: true, id: u.id };
     }
 
-    if (!input.password || input.password.length < 6) {
-      return { ok: false, error: 'Set a password of at least 6 characters.' };
-    }
+    // The account starts with no usable password; the invite link below is the
+    // only way to get one.
     const u = await prisma.user.create({
       data: {
         name: name || null,
@@ -110,19 +106,21 @@ export async function saveUser(input: UserInput): Promise<UserResult> {
         title: title || null,
         modules,
         branchId,
-        passwordHash: hashPassword(input.password),
+        passwordHash: unsetPasswordHash(),
       },
     });
     await logAudit(prisma, {
       entity: 'USER',
       entityId: u.id,
       action: 'CREATE',
-      summary: `Added ${u.role === 'OWNER' ? 'owner' : 'staff'} “${u.name || u.email}”`,
+      summary: `Added ${u.role === 'OWNER' ? 'owner' : 'staff'} “${u.name || u.email}” (invited — password not set yet)`,
       after: { email: u.email, role: u.role, title: u.title, modules: u.modules, branchId: u.branchId },
       ...actor,
     });
+    const sent = await sendResetLinkToUser(u.id, session.name);
+    const invite: InviteOutcome = sent.ok ? { sent: true, email: sent.email } : { sent: false, error: sent.error };
     revalidateUsers();
-    return { ok: true, id: u.id };
+    return { ok: true, id: u.id, invite };
   } catch {
     return { ok: false, error: 'Could not save the user. That email may already be in use.' };
   }
